@@ -30,6 +30,7 @@ import { AnalyticsService } from '../analytics/analytics.service';
 import { AmlService } from '../aml/aml.service';
 import { TransactionLimitsService } from './transaction-limits.service';
 import { PaymentConfirmedEventDto } from '../stellar/soroban-event.dto';
+import { WebhookEvent } from '../webhooks/webhook-events';
 
 const DEFAULT_EXPIRY_MINUTES = 30;
 const MAX_EXPIRY_MINUTES = 1440;
@@ -372,7 +373,7 @@ export class PaymentsService {
     const saved = await this.paymentsRepo.save(payment);
     await this.recordEvent(payment.id, PaymentEventType.REFUNDED, previousStatus, payment.status, merchantId, { refundAmountUsd: refundAmount.toFixed(6) });
 
-    await this.webhooks.dispatch(payment.merchantId, 'payment.refunded', {
+    await this.webhooks.dispatch(payment.merchantId, WebhookEvent.PAYMENT_REFUNDED, {
       paymentId: payment.id,
       reference: payment.reference,
       refundedAmountUsd: refundAmount.toFixed(6),
