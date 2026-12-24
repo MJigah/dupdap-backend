@@ -91,13 +91,20 @@ export class WebhookDeliveryProcessor {
     try {
       const response = await axios.post(data.url, requestBody, {
         headers,
-        timeout: 15000,
+        timeout: current?.timeoutMs ?? 10000,
       });
       this.metrics?.webhookDeliveryDurationSeconds.observe(
         { event: data.event, status: 'success' }, (Date.now() - startedAt) / 1000,
       );
 
-      await this.logDelivery(data, "success", response.status, undefined, 0);
+      await this.logDelivery(
+        data,
+        "success",
+        response.status,
+        undefined,
+        0,
+        this.serializeResponseBody(response.data),
+      );
       await this.markWebhookSuccess(data.webhookId);
     } catch (error) {
       this.metrics?.webhookDeliveryDurationSeconds.observe(
@@ -131,6 +138,7 @@ export class WebhookDeliveryProcessor {
         responseCode,
         errorMessage,
         retryDelay,
+        this.serializeResponseBody(error?.response?.data),
       );
       const circuitOpened = await this.markWebhookFailure(data.webhookId, errorMessage);
 
@@ -165,12 +173,45 @@ export class WebhookDeliveryProcessor {
       .digest("hex");
   }
 
+  /**
+   * Serializes a webhook response body and truncates it to the first 2KB (#1239).
+   */
+  private serializeResponseBody(data: unknown): { body: string | null; truncated: boolean } {
+    if (data === undefined || data === null) {
+      return { body: null, truncated: false };
+    }
+    let text: string;
+    if (typeof data === "string") {
+      text = data;
+    } else if (Buffer.isBuffer(data)) {
+      text = data.toString("utf8");
+    } else {
+      try {
+        text = JSON.stringify(data);
+      } catch {
+        text = String(data);
+      }
+    }
+    if (text === undefined) {
+      return { body: null, truncated: false };
+    }
+    const buffer = Buffer.from(text, "utf8");
+    if (buffer.length <= WEBHOOK_RESPONSE_BODY_MAX_BYTES) {
+      return { body: text, truncated: false };
+    }
+    return {
+      body: buffer.subarray(0, WEBHOOK_RESPONSE_BODY_MAX_BYTES).toString("utf8"),
+      truncated: true,
+    };
+  }
+
   private async logDelivery(
     data: WebhookDeliveryJobData,
     status: "success" | "failure",
     responseCode?: number,
     error?: string,
     retryDelayMs?: number,
+    responseBody?: { body: string | null; truncated: boolean },
   ) {
     const logEntry = this.deliveryLogRepo.create({
       webhookId: data.webhookId,
@@ -181,6 +222,8 @@ export class WebhookDeliveryProcessor {
       status,
       responseCode,
       error,
+      responseBody: responseBody?.body ?? null,
+      responseBodyTruncated: responseBody?.truncated ?? false,
       retryDelayMs: retryDelayMs ?? 0,
     });
     await this.deliveryLogRepo.save(logEntry);
